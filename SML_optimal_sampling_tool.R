@@ -69,6 +69,11 @@
 #            allocation. (The former selection between spatial and
 #            non-spatial solutions is no longer needed: with the additive
 #            variance the spatial component can only reduce the variance.)
+# Phase 5c - Check of the precision constraints. The expected CVs are computed
+#            on the integer allocation used for the selection (rounded GA
+#            allocation). In the domains where a CV exceeds cv_target, the
+#            allocation is replaced by the one of min_int_allocation (smallest
+#            integer sample satisfying the constraints, same strata).
 # Phase 6  - Sample selection (selectSampleSpatial) and output assembly:
 #            sampled points, summary table per domain, report, figures.
 #
@@ -97,6 +102,7 @@
 #   _summary.txt              text report: spatial parameters used,
 #                             optimisation (Phase 5), reduction due to the
 #                             spatial component (Phase 5b, if performed),
+#                             check of the expected CVs (Phase 5c),
 #                             final sample
 #   _units.csv                one row per soil unit: number of cells, whether
 #                             it was stratified (at least min_point_per_domain
@@ -121,11 +127,12 @@ cran_pkgs <- c("ggplot2", "dplyr", "tidyr", "sf", "pak")
 to_install <- cran_pkgs[!vapply(cran_pkgs, requireNamespace, logical(1), quietly = TRUE)]
 if (length(to_install) > 0) install.packages(to_install)
 
-# SamplingStrata: a version with the 'nugget' parameter of optimStrata is
-# required. If it is not available, install the current version from GitHub
+# SamplingStrata: a version with the 'nugget' parameter of optimStrata and the
+# function min_int_allocation is required. If it is not available, install the current version from GitHub
 # with pak.
 if (!requireNamespace("SamplingStrata", quietly = TRUE) ||
-    !"nugget" %in% names(formals(SamplingStrata::optimStrata))) {
+    !"nugget" %in% names(formals(SamplingStrata::optimStrata)) ||
+    !"min_int_allocation" %in% getNamespaceExports("SamplingStrata")) {
   pak::pak("barcaroli/SamplingStrata")
 }
 
@@ -627,6 +634,40 @@ if (spatial_component) {
 }
 
 # ---------------------------------------------------------------------------
+# Phase 5c -- Check of the precision constraints on the expected CVs
+#
+# selectSampleSpatial draws round(SOLUZ) units per stratum, so the check is made
+# on the rounded allocation. In the domains where at least one expected CV
+# exceeds its target, min_int_allocation gives the smallest integer allocation
+# that satisfies the constraints on the same strata; the other domains keep the
+# rounded GA allocation. divisor = "N_h" is the convention of expected_CV.
+# ---------------------------------------------------------------------------
+cv_target_mat <- as.matrix(cv[order(cv$domainvalue), paste0("CV", seq_len(ny))])
+cv_exceeds <- function(x) x > cv_target_mat + 1e-6   # tolerance: expected_CV rounds to 7 digits
+
+outstrata$SOLUZ <- round(outstrata$SOLUZ)
+cv_before <- expected_CV(outstrata)
+n_before  <- tapply(outstrata$SOLUZ, as.integer(as.character(outstrata$DOM1)), sum)
+viol_dom  <- which(rowSums(cv_exceeds(cv_before)) > 0)
+
+if (length(viol_dom) > 0) {
+  newalloc <- min_int_allocation(strata = outstrata, errors = cv,
+                                 minnumstrat = min_sample_per_stratum,
+                                 divisor = "N_h")
+  fix <- as.integer(as.character(outstrata$DOM1)) %in% viol_dom
+  outstrata$SOLUZ[fix] <- newalloc$n_h[fix]
+}
+
+cv_after <- expected_CV(outstrata)
+n_after  <- tapply(outstrata$SOLUZ, as.integer(as.character(outstrata$DOM1)), sum)
+if (any(cv_exceeds(cv_after)))
+  warning("Some expected CVs still exceed the target after min_int_allocation")
+cat(sprintf("
+Check of the expected CVs: %d domain(s) above target; sample size %d -> %d
+",
+            length(viol_dom), as.integer(sum(n_before)), as.integer(sum(n_after))))
+
+# ---------------------------------------------------------------------------
 # Phase 6 -- Sample selection and output assembly
 # ---------------------------------------------------------------------------
 strataStructure <- summaryStrata(framenew, outstrata, progress = FALSE)
@@ -784,7 +825,7 @@ if (!spatial_component) {
   add("Not performed (spatial_component = FALSE).")
 } else {
   add("The strata found by the GA are re-allocated (Bethel) without the spatial component")
-  add("(range = 0). The GA result is the final allocation.\n")
+  add("(range = 0). The comparison refers to the GA result, before the check of section 3b.\n")
   sp_out <- dom_tab[, c("domain", "soil_unit", "n_ga", "n_nospatial")]
   sp_out$difference <- sp_out$n_nospatial - sp_out$n_ga
   sp_out[, 3:5] <- round(sp_out[, 3:5], 1)
@@ -796,6 +837,31 @@ if (!spatial_component) {
   add("Reduction due to the spatial component          : ", round(nospatial_total - sum(outstrata_raw$SOLUZ), 1),
       " units (", round(100 * (nospatial_total - sum(outstrata_raw$SOLUZ)) / nospatial_total, 1), "%)")
 }
+
+hdr("3b. CHECK OF THE EXPECTED CV (Phase 5c)")
+add("Expected CVs computed on the integer allocation used for the selection (rounded GA")
+add("allocation). Domains above the target are re-allocated with min_int_allocation")
+add("(same strata).
+")
+check_out <- data.frame(domain = seq_along(new_to_str), soil_unit = new_to_str,
+                        n_before = as.vector(n_before))
+for (j in seq_len(ny)) check_out[[paste0("cv_", vars_cont_y[j], " before")]] <- sprintf("%.4f", cv_before[, j])
+check_out$n_after <- as.vector(n_after)
+for (j in seq_len(ny)) check_out[[paste0("cv_", vars_cont_y[j], " after")]] <- sprintf("%.4f", cv_after[, j])
+check_out$corrected <- ifelse(check_out$domain %in% viol_dom, "yes", "no")
+addt(check_out)
+if (length(viol_dom) == 0) {
+  add("
+All expected CVs are within the target: min_int_allocation not applied.")
+} else {
+  add("
+Domains above the target, corrected with min_int_allocation: ",
+      paste(new_to_str[viol_dom], collapse = ", "))
+}
+add("TOTAL sample size before the check : ", sum(n_before))
+add("TOTAL sample size after the check  : ", sum(n_after))
+if (any(cv_exceeds(cv_after)))
+  add("WARNING: some expected CVs still exceed the target.")
 
 hdr("4. FINAL SAMPLE")
 add("Total sites selected : ", nrow(points_all))
