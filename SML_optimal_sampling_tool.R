@@ -23,8 +23,8 @@
 #           They are used in the initial solution (KmeansSolutionSpatial) and
 #           in the genetic algorithm (optimStrata); Phase 5b reports the
 #           reduction of the sample size due to the spatial component.
-#   FALSE : no spatial component. The initial solution is computed with
-#           KmeansSolution2, optimStrata runs with range = 0 in every domain;
+#   FALSE : no spatial component. The initial solution (KmeansSolutionSpatial)
+#           and optimStrata run with range = 0 and nugget = 0 in every domain;
 #           Phase 5b is not performed and the legend is not needed.
 #
 # Both parameters describe the spatial correlation of the prediction errors
@@ -48,7 +48,7 @@
 # Phase 2  - Spatial parameters. If spatial_component = TRUE, range and
 #            nugget of each target variable are read from the legend for every
 #            soil unit and checked (one row per domain, range >= 0, nugget in
-#            [0, 1]). If FALSE, range = 0 everywhere.
+#            [0, 1]). If FALSE, range = 0 and nugget = 0 everywhere.
 # Phase 3  - SamplingStrata frame. Cells with non-finite values are dropped;
 #            the frame is built with buildFrameSpatial;
 #            domains with fewer than min_point_per_domain cells are dropped
@@ -57,11 +57,11 @@
 #            CV = cv_target in every domain.
 # Phase 4  - Initial solution, domain by domain (at most max_clusters
 #            clusters per domain), with a single-stratum fallback if it fails:
-#            KmeansSolutionSpatial with the soil-unit range/nugget if
-#            spatial_component = TRUE, KmeansSolution2 if FALSE.
+#            KmeansSolutionSpatial, with the soil-unit range/nugget if
+#            spatial_component = TRUE, with range = 0 and nugget = 0 if FALSE.
 # Phase 5  - Genetic algorithm (optimStrata, method = "spatial") starting
 #            from the K-means number of strata, with the soil-unit
-#            range/nugget (TRUE) or with range = 0 (FALSE).
+#            range/nugget (TRUE) or with range = 0 and nugget = 0 (FALSE).
 # Phase 5b - Only if spatial_component = TRUE, report only: the strata found
 #            by the GA are re-allocated (Bethel) without the spatial
 #            component (range = 0), to show the reduction of the sample size
@@ -173,7 +173,7 @@ ga_iter <- 15   # number of generations
 ga_pops <- 10   # population size per generation
 
 # TRUE = range/nugget read from the legend (Phases 4, 5, 5b);
-# FALSE = range = 0 in every domain, the legend is not read
+# FALSE = range = 0 and nugget = 0 in every domain, the legend is not read
 spatial_component <- FALSE
 
 use_lucas_grid <- TRUE   # TRUE to flag the cells of the LUCAS grid (POINT_ID > 0)
@@ -213,8 +213,8 @@ dat <- st_as_sf(grid_df, coords = c("X_LAEA", "Y_LAEA"), crs = 3035, remove = FA
 # The tables range_by_su_km / nugget_by_su (one row per dom_code
 # = soil_unit, one column per target variable) are used in Phases 3-5b.
 #
-# spatial_component = FALSE: the legend is not read; range = 0 is used for
-# every domain (Phase 3).
+# spatial_component = FALSE: the legend is not read; range = 0 and nugget = 0
+# are used for every domain (Phase 3).
 # ---------------------------------------------------------------------------
 if (spatial_component) {
   if (!file.exists(legend_csv_path))
@@ -261,14 +261,14 @@ if (spatial_component) {
   print(cbind(setNames(range_by_su_km, paste0("range_", vars_cont_y, "_km")),
               setNames(nugget_by_su, paste0("nugget_", vars_cont_y))))
 } else {
-  message("spatial_component = FALSE: range = 0 in every domain; the legend is not read.")
+  message("spatial_component = FALSE: range = 0 and nugget = 0 in every domain; the legend is not read.")
 }
 
 
 # ---------------------------------------------------------------------------
 # Phase 3 -- SamplingStrata frame construction. Y and variance come from the
 # frame itself (predicted target variables and their variance); range/nugget come from
-# the legend (Phase 2) if spatial_component = TRUE, else range = 0.
+# the legend (Phase 2) if spatial_component = TRUE, else range = 0 and nugget = 0.
 # ---------------------------------------------------------------------------
 df2 <- st_drop_geometry(dat)
 # Drop cells with missing/non-finite X, Y or variance: optimStrata(method =
@@ -367,17 +367,19 @@ cv <- as.data.frame(c(
 
 # ---------------------------------------------------------------------------
 # Phase 4 -- K-means clustering to provide strata initial solutions
-# Run domain by domain (lapply over domain IDs):
-#   spatial_component = TRUE : KmeansSolutionSpatial, with the domain's own
-#                              soil-unit range/nugget from the legend;
-#   spatial_component = FALSE: KmeansSolution2 (non-spatial; it clusters on
-#                              the Y values and evaluates each clustering
-#                              with the non-spatial Bethel allocation).
+# Run domain by domain (lapply over domain IDs), always with
+# KmeansSolutionSpatial (it clusters on the Y values and evaluates each
+# clustering with the Bethel allocation, prediction variances included):
+#   spatial_component = TRUE : domain's own soil-unit range/nugget from the
+#                              legend;
+#   spatial_component = FALSE: range = 0 and nugget = 0 (non-spatial).
+# Both cases are already encoded in range_by_domain_m / nugget_by_domain
+# (Phase 3).
 # Only the resulting number of strata per domain is passed to the GA.
 # The maximum number of clusters per domain is capped at max_clusters and limited
 # to (number of distinct Y-value combinations - 1) to avoid empty strata.
-# A tryCatch wrapper (and an explicit row-count check, since the K-means
-# functions can return a degenerate 0-strata result without raising an
+# A tryCatch wrapper (and an explicit row-count check, since
+# KmeansSolutionSpatial can return a degenerate 0-strata result without raising an
 # error) handles domains where clustering fails, assigning all units to a
 # single stratum as a fallback.
 # ---------------------------------------------------------------------------
@@ -413,41 +415,25 @@ kmean_list <- lapply(sort(unique(frame$domainvalue)), function(dv) {
   cv_sub$domainvalue <- 1L
   k_max <- min(max_k[[as.character(dv)]], nrow(f_sub) - 1L)
   k_max <- max(k_max, 1L)
-  if (spatial_component) {
-    range_dv   <- as.numeric(range_by_domain_m[as.character(dv), ])   # metres, like the coordinates
-    nugget_dv  <- as.numeric(nugget_by_domain[as.character(dv), ])
-    res <- tryCatch(
-      KmeansSolutionSpatial(frame       = f_sub,
-                            range       = range_dv,
-                            kappa       = 1,     # range = range parameter of the exponential model
-                            nugget      = nugget_dv,
-                            errors      = cv_sub,
-                            nstrata     = NA,
-                            minnumstrat = min_sample_per_stratum,
-                            maxclusters = k_max,
-                            showPlot    = FALSE,
-                            # default maxsamp = 5000 subsamples larger domains, which
-                            # would trip the length check below and wrongly trigger
-                            # the single-stratum fallback
-                            maxsamp     = nrow(f_sub)),
-      error = function(e) NULL
-    )
-  } else {
-    # Non-spatial frame for KmeansSolution2: id, X, Y and domain only
-    # (variances and coordinates are not used by the non-spatial functions).
-    x_cols  <- grep("^X[0-9]+$", names(f_sub), value = TRUE)
-    f_sub_ns <- f_sub[, c("id", x_cols, y_cols, "domainvalue")]
-    res <- tryCatch(
-      KmeansSolution2(frame       = f_sub_ns,
-                      errors      = cv_sub,
-                      nstrata     = NA,
-                      minnumstrat = min_sample_per_stratum,
-                      maxclusters = k_max,
-                      showPlot    = FALSE),
-      error = function(e) NULL
-    )
-  }
-  # The K-means functions can return a degenerate result (0 strata / empty
+  range_dv  <- as.numeric(range_by_domain_m[as.character(dv), ])   # metres, like the coordinates
+  nugget_dv <- as.numeric(nugget_by_domain[as.character(dv), ])
+  res <- tryCatch(
+    KmeansSolutionSpatial(frame       = f_sub,
+                          range       = range_dv,
+                          kappa       = 1,     # range = range parameter of the exponential model
+                          nugget      = nugget_dv,
+                          errors      = cv_sub,
+                          nstrata     = NA,
+                          minnumstrat = min_sample_per_stratum,
+                          maxclusters = k_max,
+                          showPlot    = FALSE,
+                          # default maxsamp = 5000 subsamples larger domains, which
+                          # would trip the length check below and wrongly trigger
+                          # the single-stratum fallback
+                          maxsamp     = nrow(f_sub)),
+    error = function(e) NULL
+  )
+  # KmeansSolutionSpatial can return a degenerate result (0 strata / empty
   # suggestions) for some domains instead of raising an error -- validate
   # row count explicitly and fall back to a single stratum in that case too.
   if (is.null(res) || is.null(res$suggestions) || length(res$suggestions) != nrow(f_sub)) {
@@ -537,8 +523,8 @@ cat(sprintf("\nBethel allocation BEFORE stratification (1 stratum per domain): t
 #                            from the legend (range_by_domain_m /
 #                            nugget_by_domain), i.e. it searches the optimal
 #                            stratification under the spatial variance.
-# spatial_component = FALSE: the GA runs with range = 0 in every domain
-#                            (non-spatial).
+# spatial_component = FALSE: the GA runs with range = 0 and nugget = 0 in every
+#                            domain (non-spatial).
 # ---------------------------------------------------------------------------
 set.seed(1234)    # the seed "kmeans1d" uses stats::kmeans()
 sugg <- prepareSuggestion(frame, nStrata = nstrat)
@@ -569,7 +555,7 @@ solution <- do.call(optimStrata, args)
 # GA results
 framenew  <- solution$framenew
 outstrata <- solution$aggr_strata
-ga_label  <- if (spatial_component) "spatial, range/nugget from the legend" else "non-spatial, range = 0 everywhere"
+ga_label  <- if (spatial_component) "spatial, range/nugget from the legend" else "non-spatial, range = 0 and nugget = 0 everywhere"
 cat(sprintf("\nGA result (%s): total sample size = %.1f, %d strata\n",
             ga_label, sum(outstrata$SOLUZ), nrow(outstrata)))
 
@@ -772,8 +758,8 @@ if (spatial_component) {
                         check.names = FALSE)
   addt(par_out)
 } else {
-  add("Not used: range = 0 in every domain (non-spatial). Initial solution by")
-  add("KmeansSolution2 (Phase 4); the legend is not read.")
+  add("Not used: range = 0 and nugget = 0 in every domain (non-spatial); the legend is not read.")
+  add("Used in KmeansSolutionSpatial (Phase 4) and optimStrata (Phase 5).")
 }
 
 hdr(paste0("2. OPTIMISATION (Phase 5: GA, ", ga_label, ")"))

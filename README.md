@@ -14,11 +14,11 @@ The script `SML_optimal_sampling_tool.R` runs in six phases:
    (`POINT_ID > 0`) are flagged.
 2. **Spatial parameters**, according to the flag `spatial_component`:
    - `TRUE`: reads `range` (km) and `nugget` of every target variable for every soil unit from the legend;
-   - `FALSE`: no spatial component, `range = 0` in every domain; the legend is not read.
+   - `FALSE`: no spatial component, `range = 0` and `nugget = 0` in every domain; the legend is not read.
 3. **SamplingStrata frame**: cells with non-finite values are dropped, soil units with fewer than
    `min_point_per_domain` cells are dropped, precision constraints are set to `cv_target` in every domain.
-4. **Initial solution** per domain with K-means (`KmeansSolutionSpatial` if `TRUE`, `KmeansSolution2` if
-   `FALSE`).
+4. **Initial solution** per domain with K-means (`KmeansSolutionSpatial`, with `range = 0` and `nugget = 0`
+   if `FALSE`).
 5. **Optimal stratification and allocation** with [SamplingStrata](https://barcaroli.github.io/SamplingStrata/):
    genetic algorithm (`optimStrata`) with Bethel allocation, so that the coefficient of variation (CV) of every
    target variable is at most `cv_target` in every domain. Only if `spatial_component = TRUE`, **Phase 5b**

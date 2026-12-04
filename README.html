@@ -377,16 +377,16 @@ of the LUCAS 2 km grid (<code>POINT_ID &gt; 0</code>) are flagged.</li>
 <li><code>TRUE</code>: reads <code>range</code> (km) and
 <code>nugget</code> of every target variable for every soil unit from
 the legend;</li>
-<li><code>FALSE</code>: no spatial component, <code>range = 0</code> in
-every domain; the legend is not read.</li>
+<li><code>FALSE</code>: no spatial component, <code>range = 0</code> and
+<code>nugget = 0</code> in every domain; the legend is not read.</li>
 </ul></li>
 <li><strong>SamplingStrata frame</strong>: cells with non-finite values
 are dropped, soil units with fewer than
 <code>min_point_per_domain</code> cells are dropped, precision
 constraints are set to <code>cv_target</code> in every domain.</li>
 <li><strong>Initial solution</strong> per domain with K-means
-(<code>KmeansSolutionSpatial</code> if <code>TRUE</code>,
-<code>KmeansSolution2</code> if <code>FALSE</code>).</li>
+(<code>KmeansSolutionSpatial</code>, with <code>range = 0</code> and
+<code>nugget = 0</code> if <code>FALSE</code>).</li>
 <li><strong>Optimal stratification and allocation</strong> with <a href="https://barcaroli.github.io/SamplingStrata/">SamplingStrata</a>:
 genetic algorithm (<code>optimStrata</code>) with Bethel allocation, so
 that the coefficient of variation (CV) of every target variable is at
